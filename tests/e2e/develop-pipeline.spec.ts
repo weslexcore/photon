@@ -87,11 +87,10 @@ test("GPU develop pipeline matches the CPU reference", async ({ page }) => {
     renderer.setSource(bitmap0, { width: W, height: H });
     renderer.setMaskBitmaps({ seg: bitmap });
     const out: Record<string, { maxDiff: number; meanDiff: number }> = {};
-    const all: Array<[string, Recipe]> = [...Object.entries(recipes).map(([name, partial]) => [name, applyPartial(defaultRecipe(), partial as never)] as [string, Recipe]), ...Object.entries(profiled), ...Object.entries(masked)];
-    for (const [name, recipe] of all) {
+    const compare = (name: string, recipe: Recipe, src: ImageData) => {
       renderer.render(recipe);
       const gpu = renderer.readPixels();
-      const cpu = new Uint8ClampedArray(source.data);
+      const cpu = new Uint8ClampedArray(src.data);
       processImageData(cpu, recipe, W, { seg: bitmap });
       let max = 0;
       let sum = 0;
@@ -103,7 +102,10 @@ test("GPU develop pipeline matches the CPU reference", async ({ page }) => {
         }
       }
       out[name] = { maxDiff: max, meanDiff: sum / ((cpu.length / 4) * 3) };
-    }
+      return gpu;
+    };
+    const all: Array<[string, Recipe]> = [...Object.entries(recipes).map(([name, partial]) => [name, applyPartial(defaultRecipe(), partial as never)] as [string, Recipe]), ...Object.entries(profiled), ...Object.entries(masked)];
+    for (const [name, recipe] of all) compare(name, recipe, source);
 
     // The mask overlay paints coverage in red: full at the top of the linear mask, nothing below it.
     const overlay = masked["mask linear"]!;
@@ -114,7 +116,80 @@ test("GPU develop pipeline matches the CPU reference", async ({ page }) => {
     const redness = (px: Uint8Array, x: number, y: number) => px[(y * W + x) * 4]! - px[(y * W + x) * 4 + 1]!;
     const top = redness(painted, 48, 2) - redness(plain, 48, 2);
     const bottom = redness(painted, 48, H - 2) - redness(plain, 48, H - 2);
-    return { out, top, bottom };
+
+    // Noise reduction, on a second source: a seeded noisy grey field (brightness and colour speckle) above
+    // a slightly noisy black/white vertical step.
+    let seed = 0x5eed;
+    const rand = () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296 - 0.5; // -0.5 … 0.5
+    };
+    const FIELD = 40; // rows 0–39 are the field, 40–63 the step
+    const STEP = 48; // first column of the white side
+    const noisy = new ImageData(W, H);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const i = (y * W + x) * 4;
+        const base = y < FIELD ? 128 : x < STEP ? 30 : 225;
+        const luma = rand() * (y < FIELD ? 60 : 16);
+        for (let k = 0; k < 3; k++) noisy.data[i + k] = base + luma + rand() * (y < FIELD ? 50 : 8);
+        noisy.data[i + 3] = 255;
+      }
+    }
+    renderer.setSource(await createImageBitmap(noisy), { width: W, height: H });
+    const denoised: Record<string, Recipe> = {
+      "denoise luminance": applyPartial(defaultRecipe(), { luminanceNoise: 60 }),
+      "denoise colour": applyPartial(defaultRecipe(), { colorNoise: 80 }),
+      "denoise both max": applyPartial(defaultRecipe(), { luminanceNoise: 100, colorNoise: 100 }),
+      "denoise with tone and mask": {
+        ...applyPartial(defaultRecipe(), { luminanceNoise: 50, colorNoise: 50, exposure: 0.5, shadows: 40 }),
+        masks: [mask("a", { type: "linear", from: { x: 0.2, y: 0 }, to: { x: 0.8, y: 0 } }, { exposure: -1, saturation: -40 })],
+      },
+    };
+    const gpuNoisy: Record<string, Uint8Array> = { neutral: compare("denoise neutral", defaultRecipe(), noisy) };
+    for (const [name, recipe] of Object.entries(denoised)) gpuNoisy[name] = compare(name, recipe, noisy);
+    gpuNoisy["luminance max"] = compare("denoise luminance max", applyPartial(defaultRecipe(), { luminanceNoise: 100 }), noisy);
+    gpuNoisy["colour max"] = compare("denoise colour max", applyPartial(defaultRecipe(), { colorNoise: 100 }), noisy);
+
+    // Spread (standard deviation) of brightness and of colour (B−Y, R−Y) inside the field, away from its borders.
+    const variation = (px: Uint8Array) => {
+      const ys: number[] = [];
+      const us: number[] = [];
+      const vs: number[] = [];
+      for (let y = 4; y < FIELD - 4; y++) {
+        for (let x = 4; x < W - 4; x++) {
+          const i = (y * W + x) * 4;
+          const l = px[i]! * 0.2126 + px[i + 1]! * 0.7152 + px[i + 2]! * 0.0722;
+          ys.push(l);
+          us.push(px[i + 2]! - l);
+          vs.push(px[i]! - l);
+        }
+      }
+      const std = (a: number[]) => {
+        const m = a.reduce((s, v) => s + v, 0) / a.length;
+        return Math.sqrt(a.reduce((s, v) => s + (v - m) ** 2, 0) / a.length);
+      };
+      return { luma: std(ys), chroma: (std(us) + std(vs)) / 2 };
+    };
+    // Mean brightness of the two columns either side of the step, over the step's rows.
+    const step = (px: Uint8Array) => {
+      let dark = 0;
+      let light = 0;
+      for (let y = FIELD + 4; y < H - 2; y++) {
+        for (const x of [STEP - 2, STEP - 1]) dark += px[(y * W + x) * 4]! * 0.2126 + px[(y * W + x) * 4 + 1]! * 0.7152 + px[(y * W + x) * 4 + 2]! * 0.0722;
+        for (const x of [STEP, STEP + 1]) light += px[(y * W + x) * 4]! * 0.2126 + px[(y * W + x) * 4 + 1]! * 0.7152 + px[(y * W + x) * 4 + 2]! * 0.0722;
+      }
+      return light - dark;
+    };
+    const noise = {
+      neutral: variation(gpuNoisy.neutral!),
+      luminance: variation(gpuNoisy["luminance max"]!),
+      colour: variation(gpuNoisy["colour max"]!),
+    };
+    const edgeKept = step(gpuNoisy["denoise both max"]!) / step(gpuNoisy.neutral!);
+    return { out, top, bottom, noise, edgeKept };
   });
 
   for (const [name, r] of Object.entries(results.out)) {
@@ -124,6 +199,15 @@ test("GPU develop pipeline matches the CPU reference", async ({ page }) => {
   }
   expect(results.top).toBeGreaterThan(40);
   expect(results.bottom).toBe(0);
+
+  // Luminance smooths brightness speckle; Color smooths colour speckle but leaves brightness alone.
+  const { neutral, luminance, colour } = results.noise;
+  expect(luminance.luma, "brightness variation at Luminance 100").toBeLessThan(neutral.luma * 0.7);
+  expect(colour.chroma, "colour variation at Color 100").toBeLessThan(neutral.chroma * 0.7);
+  expect(colour.luma / neutral.luma, "brightness variation at Color 100, relative to none").toBeGreaterThan(0.85);
+  expect(colour.luma / neutral.luma, "brightness variation at Color 100, relative to none").toBeLessThan(1.15);
+  // A hard edge stays an edge at 100/100.
+  expect(results.edgeKept, "step contrast kept at Luminance and Color 100").toBeGreaterThan(0.9);
 });
 
 test("crop and straighten map output pixels to the right source pixels", async ({ page }) => {
