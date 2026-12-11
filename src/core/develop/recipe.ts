@@ -22,6 +22,9 @@ export const SLIDERS = {
   saturation: { min: -100, max: 100, step: 1, label: "Saturation", group: "presence" },
   /** Post-crop vignette: negative darkens the corners, positive fades them to white. */
   vignette: { min: -100, max: 100, step: 1, label: "Vignette", group: "effects" },
+  /** Noise reduction (0 off): smooths brightness speckle and colour speckle, keeping edges. */
+  luminanceNoise: { min: 0, max: 100, step: 1, label: "Luminance", group: "detail" },
+  colorNoise: { min: 0, max: 100, step: 1, label: "Color", group: "detail" },
 } as const;
 
 export type SliderName = keyof typeof SLIDERS;
@@ -109,9 +112,10 @@ export type RecipeProfile = z.infer<typeof recipeProfileSchema>;
 
 // ── Masks ────────────────────────────────────────────────────────────────
 
-/** Sliders a mask can adjust locally: every Basic slider (the vignette is whole-frame). */
-export type MaskSliderName = Exclude<SliderName, "vignette">;
-export const MASK_SLIDER_NAMES = SLIDER_NAMES.filter((n): n is MaskSliderName => n !== "vignette");
+/** Sliders a mask can adjust locally: every Basic slider (the vignette and noise reduction are whole-frame). */
+export type MaskSliderName = Exclude<SliderName, "vignette" | "luminanceNoise" | "colorNoise">;
+const WHOLE_FRAME_SLIDERS: readonly SliderName[] = ["vignette", "luminanceNoise", "colorNoise"];
+export const MASK_SLIDER_NAMES = SLIDER_NAMES.filter((n): n is MaskSliderName => !WHOLE_FRAME_SLIDERS.includes(n));
 
 /** At most this many masks per photo (the shader has room for exactly this many). */
 export const MAX_MASKS = 8;
@@ -246,7 +250,7 @@ export function defaultRecipe(): EditRecipe {
 }
 
 /** Settings groups, for reset/copy/paste/sync of only some settings. */
-export const GROUPS = ["profile", "wb", "basic", "presence", "effects", "toneCurve", "hsl", "crop", "masks"] as const;
+export const GROUPS = ["profile", "wb", "basic", "presence", "detail", "effects", "toneCurve", "hsl", "crop", "masks"] as const;
 export type SettingsGroup = (typeof GROUPS)[number];
 export const groupSchema = z.enum(GROUPS);
 

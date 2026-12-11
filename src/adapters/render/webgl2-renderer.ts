@@ -10,7 +10,7 @@ const HISTOGRAM_EDGE = 256;
 type Canvas = HTMLCanvasElement | OffscreenCanvas;
 
 const UNIFORMS = [
-  "uUvTransform", "uImage", "uCurve", "uMaskBitmaps", "uOriginal", "uSliderA", "uSliderB", "uSliderC", "uVignette", "uVignetteRect", "uHsl",
+  "uUvTransform", "uImage", "uCurve", "uMaskBitmaps", "uOriginal", "uSliderA", "uSliderB", "uSliderC", "uVignette", "uVignetteRect", "uDenoise", "uTexel", "uHsl",
   "uProfile", "uProfileAmount", "uMono", "uMonoMix", "uProfileSat", "uShadowTint", "uHighlightTint", "uToneBalance", "uFade", "uGrain", "uGrainCells",
   "uMaskCount", "uAspect", "uMaskInfo", "uMaskFlags", "uMaskP", "uMaskQ", "uMaskAdjA", "uMaskAdjB", "uMaskAdjC", "uMaskHsl", "uShowMask",
 ] as const;
@@ -195,6 +195,8 @@ export class WebGL2Renderer implements DevelopRenderer {
     // With the crop ignored (crop tool) the frame is the whole image, so centre the vignette on the crop.
     const vr = opts.ignoreCrop && !opts.original ? recipe.crop : DEFAULT_CROP;
     gl.uniform4f(loc.uVignetteRect!, vr.x, vr.y, vr.width, vr.height);
+    gl.uniform2f(loc.uDenoise!, u.denoise?.luminance ?? 0, u.denoise?.color ?? 0);
+    gl.uniform2f(loc.uTexel!, 1 / this.size.width, 1 / this.size.height);
     gl.uniform4fv(loc.uHsl!, hslVec4s(u.hslHue, u.hslSat, u.hslLum));
 
     const p = u.profile;

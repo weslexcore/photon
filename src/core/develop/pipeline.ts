@@ -7,7 +7,11 @@ import { curveLut, sampleLut } from "./tone-curve";
  * (adapters/render/shaders.ts) implements exactly these formulas; tests render
  * on the GPU and compare against `processPixel`.
  *
- *  0. masks: each mask's coverage of the pixel (core/develop/masks.ts); the
+ *  0. noise reduction (`denoiseImageData`): an edge-preserving 5×5 bilateral
+ *     filter on the source pixels' luminance and colour, before anything can
+ *     amplify the noise
+ *     masks: each mask's coverage of the pixel (core/develop/masks.ts), from
+ *     the original, un-denoised pixel; the
  *     Basic sliders become per-pixel values (global + Σ coverage × mask's),
  *     clamped to the slider ranges, and the tone curve and HSL bands likewise
  *  1. sRGB → linear
@@ -65,6 +69,8 @@ export interface DevelopUniforms extends ToneParams {
   sliders: Sliders;
   /** -1 (black corners) to 1 (white corners). */
   vignette: number;
+  /** Noise reduction strengths, 0–1; null when both are 0 (the step is skipped). */
+  denoise: { luminance: number; color: number } | null;
   hslHue: number[];
   hslSat: number[];
   hslLum: number[];
@@ -149,6 +155,7 @@ export function uniformsFor(r: EditRecipe): DevelopUniforms {
     ...toneParams(sliders),
     sliders,
     vignette: r.vignette / 100,
+    denoise: r.luminanceNoise || r.colorNoise ? { luminance: r.luminanceNoise / 100, color: r.colorNoise / 100 } : null,
     hslHue: hsl.hue,
     hslSat: hsl.sat,
     hslLum: hsl.lum,
@@ -199,6 +206,67 @@ export const VIGNETTE_START = 0.25;
 export function vignetteMask(x: number, y: number): number {
   const d = Math.hypot((x - 0.5) * 2, (y - 0.5) * 2) / Math.SQRT2;
   return smoothstep(VIGNETTE_START, 1, d);
+}
+
+/** Noise reduction taps reach this many source pixels either side. */
+export const DENOISE_RADIUS = 2;
+/** Luminance filter: spatial sigma (pixels), and range sigma on luminance (0–1) at strength 0 and its growth to strength 1. */
+export const DENOISE_LUMA_SPATIAL = 1.5;
+export const DENOISE_LUMA_RANGE_MIN = 0.03;
+export const DENOISE_LUMA_RANGE_GAIN = 0.17;
+/** Colour filter: spatial sigma (pixels) and range sigma on luminance, which stops colour bleeding across edges. */
+export const DENOISE_COLOR_SPATIAL = 2;
+export const DENOISE_COLOR_RANGE = 0.1;
+
+/**
+ * Noise reduction of RGBA8 pixels, `width` across: an edge-preserving 5×5
+ * bilateral filter (edges clamped) on luminance and, separately, on colour
+ * (the pixel minus its luminance), each mixed in by its strength. Returns
+ * the result as RGB, 0–1, three values per pixel.
+ */
+export function denoiseImageData(data: Uint8ClampedArray | Uint8Array, width: number, d: DevelopUniforms["denoise"]): Float32Array {
+  const n = data.length / 4;
+  const height = n / width;
+  const out = new Float32Array(n * 3);
+  const luma = new Float32Array(n);
+  for (let p = 0; p < n; p++) {
+    for (let k = 0; k < 3; k++) out[p * 3 + k] = data[p * 4 + k]! / 255;
+    luma[p] = out[p * 3]! * LUMA[0] + out[p * 3 + 1]! * LUMA[1] + out[p * 3 + 2]! * LUMA[2];
+  }
+  if (!d) return out;
+  const src = out.slice();
+  const sl = DENOISE_LUMA_RANGE_MIN + DENOISE_LUMA_RANGE_GAIN * d.luminance;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const p = y * width + x;
+      const Y = luma[p]!;
+      let wl = 0, yl = 0, wc = 0, cr = 0, cg = 0, cb = 0;
+      for (let dy = -DENOISE_RADIUS; dy <= DENOISE_RADIUS; dy++) {
+        const row = clamp(y + dy, 0, height - 1) * width;
+        for (let dx = -DENOISE_RADIUS; dx <= DENOISE_RADIUS; dx++) {
+          const q = row + clamp(x + dx, 0, width - 1);
+          const Yq = luma[q]!;
+          const dY = Yq - Y;
+          const d2 = dx * dx + dy * dy;
+          const w1 = Math.exp(-d2 / (2 * DENOISE_LUMA_SPATIAL ** 2)) * Math.exp(-(dY * dY) / (2 * sl * sl));
+          wl += w1;
+          yl += w1 * Yq;
+          const w2 = Math.exp(-d2 / (2 * DENOISE_COLOR_SPATIAL ** 2)) * Math.exp(-(dY * dY) / (2 * DENOISE_COLOR_RANGE ** 2));
+          wc += w2;
+          cr += w2 * (src[q * 3]! - Yq);
+          cg += w2 * (src[q * 3 + 1]! - Yq);
+          cb += w2 * (src[q * 3 + 2]! - Yq);
+        }
+      }
+      const Yd = Y + (yl / wl - Y) * d.luminance;
+      const c = [cr / wc, cg / wc, cb / wc];
+      for (let k = 0; k < 3; k++) {
+        const C = src[p * 3 + k]! - Y;
+        out[p * 3 + k] = clamp(Yd + C + (c[k]! - C) * d.color);
+      }
+    }
+  }
+  return out;
 }
 
 /** 32-bit integer hash of a grid cell to [0, 1). The shader uses the same bit operations. */
@@ -447,7 +515,8 @@ export function maskWeights(u: DevelopUniforms, su: number, sv: number, rgb: rea
  * Apply the pipeline to RGBA8 pixels in place (CPU reference; also used for
  * tests). The pixels are taken to be the whole, uncropped photo, `width`
  * across (so source and output positions coincide); without a width the
- * vignette, grain and masks are skipped. `bitmaps` supplies segment masks.
+ * noise reduction, vignette, grain and masks are skipped. `bitmaps` supplies
+ * segment masks.
  */
 export function processImageData(data: Uint8ClampedArray | Uint8Array, recipe: EditRecipe, width?: number, bitmaps?: MaskBitmaps): void {
   const u = uniformsFor(recipe);
@@ -455,6 +524,7 @@ export function processImageData(data: Uint8ClampedArray | Uint8Array, recipe: E
   const grain = width && u.profile && u.profile.grain > 0 ? u.profile.grainCells : 0;
   const masked = !!width && u.masks.some((m) => m.active);
   const aspect = width ? width / height : 1;
+  const denoised = width && u.denoise ? denoiseImageData(data, width, u.denoise) : null;
   for (let i = 0; i < data.length; i += 4) {
     const px = i / 4;
     const x = width ? ((px % width) + 0.5) / width : 0;
@@ -464,8 +534,11 @@ export function processImageData(data: Uint8ClampedArray | Uint8Array, recipe: E
     const r = data[i]! / 255;
     const g = data[i + 1]! / 255;
     const b = data[i + 2]! / 255;
+    // Masks see the original pixel, so they don't move with the noise reduction.
     const weights = masked ? maskWeights(u, x, y, [r, g, b], aspect, bitmaps) : undefined;
-    const [or, og, ob] = processPixel(r, g, b, u, mask, noise, weights);
+    const [or, og, ob] = denoised
+      ? processPixel(denoised[px * 3]!, denoised[px * 3 + 1]!, denoised[px * 3 + 2]!, u, mask, noise, weights)
+      : processPixel(r, g, b, u, mask, noise, weights);
     data[i] = Math.round(or * 255);
     data[i + 1] = Math.round(og * 255);
     data[i + 2] = Math.round(ob * 255);

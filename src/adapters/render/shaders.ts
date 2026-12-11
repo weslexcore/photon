@@ -43,6 +43,8 @@ uniform vec2 uSliderC; // vibrance, saturation
 uniform float uVignette;
 // The crop rectangle within the rendered frame (x, y, w, h): the vignette is centred on it.
 uniform vec4 uVignetteRect;
+uniform vec2 uDenoise; // luminance, colour (0–1)
+uniform vec2 uTexel; // 1 / source size
 // Per band: hue shift (turns), saturation, luminance.
 uniform vec4 uHsl[8];
 // Profile stage (pipeline.ts profilePixel).
@@ -74,6 +76,13 @@ uniform int uShowMask;
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 const float VIGNETTE_START = 0.25;
+// Noise reduction (pipeline.ts denoiseImageData).
+const int DENOISE_RADIUS = 2;
+const float DENOISE_LUMA_SPATIAL = 1.5;
+const float DENOISE_LUMA_RANGE_MIN = 0.03;
+const float DENOISE_LUMA_RANGE_GAIN = 0.17;
+const float DENOISE_COLOR_SPATIAL = 2.0;
+const float DENOISE_COLOR_RANGE = 0.1;
 const float CENTERS[8] = float[8](0.0, 30.0 / 360.0, 60.0 / 360.0, 120.0 / 360.0, 180.0 / 360.0, 240.0 / 360.0, 270.0 / 360.0, 300.0 / 360.0);
 
 // Each mask's coverage of this pixel: raw (for the overlay) and effective (zero for inactive masks).
@@ -111,6 +120,32 @@ Tone toneParams(vec4 a, vec4 b, vec2 c) {
 
 float srgbToLinear(float c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }
 float linearToSrgb(float c) { return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055; }
+
+// Edge-preserving bilateral filter on luminance and, separately, colour, over 5×5 source texels.
+vec3 denoise(vec3 c, vec2 uv) {
+  if (uDenoise.x <= 0.0 && uDenoise.y <= 0.0) return c;
+  float Y = dot(c, LUMA);
+  float sl = DENOISE_LUMA_RANGE_MIN + DENOISE_LUMA_RANGE_GAIN * uDenoise.x;
+  float wl = 0.0, yl = 0.0, wc = 0.0;
+  vec3 cd = vec3(0.0);
+  for (int dy = -DENOISE_RADIUS; dy <= DENOISE_RADIUS; dy++) {
+    for (int dx = -DENOISE_RADIUS; dx <= DENOISE_RADIUS; dx++) {
+      vec3 q = texture(uImage, uv + vec2(float(dx), float(dy)) * uTexel).rgb;
+      float Yq = dot(q, LUMA);
+      float dY = Yq - Y;
+      float d2 = float(dx * dx + dy * dy);
+      float w1 = exp(-d2 / (2.0 * DENOISE_LUMA_SPATIAL * DENOISE_LUMA_SPATIAL)) * exp(-(dY * dY) / (2.0 * sl * sl));
+      wl += w1;
+      yl += w1 * Yq;
+      float w2 = exp(-d2 / (2.0 * DENOISE_COLOR_SPATIAL * DENOISE_COLOR_SPATIAL)) * exp(-(dY * dY) / (2.0 * DENOISE_COLOR_RANGE * DENOISE_COLOR_RANGE));
+      wc += w2;
+      cd += w2 * (q - Yq);
+    }
+  }
+  float Yd = mix(Y, yl / wl, uDenoise.x);
+  vec3 C = mix(c - Y, cd / wc, uDenoise.y);
+  return clamp(Yd + C, 0.0, 1.0);
+}
 
 float vignetteMask(vec2 uv) {
   float d = length((uv - 0.5) * 2.0) / sqrt(2.0);
@@ -314,7 +349,9 @@ void main() {
   sc2 = clamp(sc2, vec2(-100.0), vec2(100.0));
   Tone t = toneParams(sa, sb, sc2);
 
-  vec3 lin = vec3(srgbToLinear(c.r), srgbToLinear(c.g), srgbToLinear(c.b)) * t.wb * t.exposure;
+  // Noise reduction; the masks above used the original pixel, so they don't move with it.
+  vec3 d = denoise(c, vSrcUv);
+  vec3 lin = vec3(srgbToLinear(d.r), srgbToLinear(d.g), srgbToLinear(d.b)) * t.wb * t.exposure;
   float L = dot(lin, LUMA);
   float pl = pow(max(L, 0.0), 1.0 / 2.2);
   float L2 = pow(max(tone(pl, t), 0.0), 2.2);
