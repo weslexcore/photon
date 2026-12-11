@@ -123,27 +123,38 @@ float linearToSrgb(float c) { return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c,
 
 // Edge-preserving bilateral filter on luminance and, separately, colour, over 5×5 source texels.
 vec3 denoise(vec3 c, vec2 uv) {
-  if (uDenoise.x <= 0.0 && uDenoise.y <= 0.0) return c;
+  bool lum = uDenoise.x > 0.0;
+  bool col = uDenoise.y > 0.0;
+  if (!lum && !col) return c;
   float Y = dot(c, LUMA);
   float sl = DENOISE_LUMA_RANGE_MIN + DENOISE_LUMA_RANGE_GAIN * uDenoise.x;
+  // Each weight is exp(-(d² · ks + ΔY² · kr)): the spatial and range Gaussians in one exp.
+  float ksl = 1.0 / (2.0 * DENOISE_LUMA_SPATIAL * DENOISE_LUMA_SPATIAL);
+  float krl = 1.0 / (2.0 * sl * sl);
+  float ksc = 1.0 / (2.0 * DENOISE_COLOR_SPATIAL * DENOISE_COLOR_SPATIAL);
+  float krc = 1.0 / (2.0 * DENOISE_COLOR_RANGE * DENOISE_COLOR_RANGE);
   float wl = 0.0, yl = 0.0, wc = 0.0;
   vec3 cd = vec3(0.0);
   for (int dy = -DENOISE_RADIUS; dy <= DENOISE_RADIUS; dy++) {
     for (int dx = -DENOISE_RADIUS; dx <= DENOISE_RADIUS; dx++) {
       vec3 q = texture(uImage, uv + vec2(float(dx), float(dy)) * uTexel).rgb;
       float Yq = dot(q, LUMA);
-      float dY = Yq - Y;
+      float dY2 = (Yq - Y) * (Yq - Y);
       float d2 = float(dx * dx + dy * dy);
-      float w1 = exp(-d2 / (2.0 * DENOISE_LUMA_SPATIAL * DENOISE_LUMA_SPATIAL)) * exp(-(dY * dY) / (2.0 * sl * sl));
-      wl += w1;
-      yl += w1 * Yq;
-      float w2 = exp(-d2 / (2.0 * DENOISE_COLOR_SPATIAL * DENOISE_COLOR_SPATIAL)) * exp(-(dY * dY) / (2.0 * DENOISE_COLOR_RANGE * DENOISE_COLOR_RANGE));
-      wc += w2;
-      cd += w2 * (q - Yq);
+      if (lum) {
+        float w = exp(-(d2 * ksl + dY2 * krl));
+        wl += w;
+        yl += w * Yq;
+      }
+      if (col) {
+        float w = exp(-(d2 * ksc + dY2 * krc));
+        wc += w;
+        cd += w * (q - Yq);
+      }
     }
   }
-  float Yd = mix(Y, yl / wl, uDenoise.x);
-  vec3 C = mix(c - Y, cd / wc, uDenoise.y);
+  float Yd = lum ? mix(Y, yl / wl, uDenoise.x) : Y;
+  vec3 C = col ? mix(c - Y, cd / wc, uDenoise.y) : c - Y;
   return clamp(Yd + C, 0.0, 1.0);
 }
 

@@ -235,7 +235,14 @@ export function denoiseImageData(data: Uint8ClampedArray | Uint8Array, width: nu
   }
   if (!d) return out;
   const src = out.slice();
+  const lum = d.luminance > 0;
+  const col = d.color > 0;
   const sl = DENOISE_LUMA_RANGE_MIN + DENOISE_LUMA_RANGE_GAIN * d.luminance;
+  // Each weight is exp(-(d² · ks + ΔY² · kr)): the spatial and range Gaussians in one exp.
+  const ksl = 1 / (2 * DENOISE_LUMA_SPATIAL ** 2);
+  const krl = 1 / (2 * sl * sl);
+  const ksc = 1 / (2 * DENOISE_COLOR_SPATIAL ** 2);
+  const krc = 1 / (2 * DENOISE_COLOR_RANGE ** 2);
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const p = y * width + x;
@@ -246,23 +253,27 @@ export function denoiseImageData(data: Uint8ClampedArray | Uint8Array, width: nu
         for (let dx = -DENOISE_RADIUS; dx <= DENOISE_RADIUS; dx++) {
           const q = row + clamp(x + dx, 0, width - 1);
           const Yq = luma[q]!;
-          const dY = Yq - Y;
+          const dY2 = (Yq - Y) * (Yq - Y);
           const d2 = dx * dx + dy * dy;
-          const w1 = Math.exp(-d2 / (2 * DENOISE_LUMA_SPATIAL ** 2)) * Math.exp(-(dY * dY) / (2 * sl * sl));
-          wl += w1;
-          yl += w1 * Yq;
-          const w2 = Math.exp(-d2 / (2 * DENOISE_COLOR_SPATIAL ** 2)) * Math.exp(-(dY * dY) / (2 * DENOISE_COLOR_RANGE ** 2));
-          wc += w2;
-          cr += w2 * (src[q * 3]! - Yq);
-          cg += w2 * (src[q * 3 + 1]! - Yq);
-          cb += w2 * (src[q * 3 + 2]! - Yq);
+          if (lum) {
+            const w = Math.exp(-(d2 * ksl + dY2 * krl));
+            wl += w;
+            yl += w * Yq;
+          }
+          if (col) {
+            const w = Math.exp(-(d2 * ksc + dY2 * krc));
+            wc += w;
+            cr += w * (src[q * 3]! - Yq);
+            cg += w * (src[q * 3 + 1]! - Yq);
+            cb += w * (src[q * 3 + 2]! - Yq);
+          }
         }
       }
-      const Yd = Y + (yl / wl - Y) * d.luminance;
-      const c = [cr / wc, cg / wc, cb / wc];
+      const Yd = lum ? Y + (yl / wl - Y) * d.luminance : Y;
+      const c = [cr, cg, cb];
       for (let k = 0; k < 3; k++) {
         const C = src[p * 3 + k]! - Y;
-        out[p * 3 + k] = clamp(Yd + C + (c[k]! - C) * d.color);
+        out[p * 3 + k] = clamp(Yd + (col ? C + (c[k]! / wc - C) * d.color : C));
       }
     }
   }
