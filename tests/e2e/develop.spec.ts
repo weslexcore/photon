@@ -480,6 +480,8 @@ test.describe("develop with real files", () => {
   });
 
   test("Detail: noise sliders edit live, undo, persist and export", async ({ page }) => {
+    // A reload and two exports, each frame with the 25-tap filter: slow on software WebGL (CI) under parallel load.
+    test.slow();
     await openShoot(page);
     await page.getByRole("list", { name: "Photos" }).getByRole("button", { name: "IMG_0002.jpg", exact: true }).click();
     await page.keyboard.press("d");
