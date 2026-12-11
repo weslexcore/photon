@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyAffine, constrainCrop, cropForAspect, cropOutputSize, cropToSourceAffine, levelAngle, resizeCrop, rotateByDrag } from "../../src/core/develop/crop";
-import { processPixel, uniformsFor, vignetteMask, wbGains, LUMA, computeHistogram } from "../../src/core/develop/pipeline";
-import { applyPartial, defaultRecipe, isDefaultRecipe, mergeGroups, normalizeCurve, recipeSchema } from "../../src/core/develop/recipe";
+import { denoiseImageData, maskWeights, processImageData, processPixel, uniformsFor, vignetteMask, wbGains, LUMA, computeHistogram } from "../../src/core/develop/pipeline";
+import { MASK_SLIDER_NAMES, applyPartial, defaultRecipe, isDefaultRecipe, mergeGroups, maskSchema, normalizeCurve, recipeSchema } from "../../src/core/develop/recipe";
 import { curveLut, monotoneCurve } from "../../src/core/develop/tone-curve";
 import { createTestRuntime, flush } from "./helpers";
 
@@ -82,6 +82,115 @@ describe("pipeline", () => {
     expect(h.clippedShadows).toBe(1);
     expect(h.clippedHighlights).toBe(1);
     expect(h.r[128]).toBe(1);
+  });
+});
+
+describe("denoise", () => {
+  /** RGBA8 pixels, `w`×`h`, from a colour function. */
+  const image = (w: number, h: number, px: (x: number, y: number) => [number, number, number]) => {
+    const data = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) data.set([...px(x, y), 255], (y * w + x) * 4);
+    return data;
+  };
+  /** Seeded random numbers in -0.5…0.5 (mulberry32). */
+  const random = (seed: number) => () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296 - 0.5;
+  };
+  const W = 32;
+  const H = 32;
+  const rand = random(7);
+  // Grey with independent brightness and colour speckle.
+  const noisy = image(W, H, () => {
+    const l = 128 + rand() * 60;
+    return [l + rand() * 50, l + rand() * 50, l + rand() * 50];
+  });
+  // Black on the left half, white on the right.
+  const step = image(W, H, (x) => (x < W / 2 ? [20, 20, 20] : [235, 235, 235]));
+  const lumaAt = (px: Float32Array, i: number) => px[i * 3]! * LUMA[0] + px[i * 3 + 1]! * LUMA[1] + px[i * 3 + 2]! * LUMA[2];
+  /** Standard deviation of luma and of chroma (each channel minus luma) away from the borders. */
+  const spread = (px: Float32Array) => {
+    const ys: number[] = [];
+    const cs: number[][] = [[], [], []];
+    for (let y = 3; y < H - 3; y++) {
+      for (let x = 3; x < W - 3; x++) {
+        const i = y * W + x;
+        const l = lumaAt(px, i);
+        ys.push(l);
+        for (let k = 0; k < 3; k++) cs[k]!.push(px[i * 3 + k]! - l);
+      }
+    }
+    const std = (a: number[]) => {
+      const m = a.reduce((s, v) => s + v, 0) / a.length;
+      return Math.sqrt(a.reduce((s, v) => s + (v - m) ** 2, 0) / a.length);
+    };
+    return { luma: std(ys), chroma: cs.reduce((s, c) => s + std(c), 0) / 3 };
+  };
+  const denoise = (data: Uint8ClampedArray, luminanceNoise: number, colorNoise: number) =>
+    denoiseImageData(data, W, uniformsFor(applyPartial(defaultRecipe(), { luminanceNoise, colorNoise })).denoise);
+
+  it("is off by default, in old recipes too, and not a mask slider", () => {
+    const { luminanceNoise: _l, colorNoise: _c, ...old } = defaultRecipe();
+    const parsed = recipeSchema.parse(old);
+    expect(parsed).toMatchObject({ luminanceNoise: 0, colorNoise: 0 });
+    expect(isDefaultRecipe(parsed)).toBe(true);
+    expect(uniformsFor(parsed).denoise).toBeNull();
+    expect(MASK_SLIDER_NAMES).not.toContain("luminanceNoise");
+    expect(MASK_SLIDER_NAMES).not.toContain("colorNoise");
+    const a = applyPartial(defaultRecipe(), { luminanceNoise: 30, colorNoise: 60, exposure: 1, vignette: -20 });
+    expect(mergeGroups(defaultRecipe(), a, ["detail"])).toEqual({ ...defaultRecipe(), luminanceNoise: 30, colorNoise: 60 });
+  });
+
+  it("is the identity at 0", () => {
+    const out = denoise(noisy, 0, 0);
+    for (let i = 0; i < W * H; i++) for (let k = 0; k < 3; k++) expect(out[i * 3 + k]).toBeCloseTo(noisy[i * 4 + k]! / 255, 6);
+  });
+
+  it("Luminance smooths brightness speckle; Color smooths colour speckle and leaves brightness alone", () => {
+    const before = spread(denoise(noisy, 0, 0));
+    const lum = spread(denoise(noisy, 100, 0));
+    const col = spread(denoise(noisy, 0, 100));
+    expect(lum.luma).toBeLessThan(before.luma * 0.5);
+    expect(col.chroma).toBeLessThan(before.chroma * 0.5);
+    expect(Math.abs(col.luma / before.luma - 1)).toBeLessThan(0.05);
+  });
+
+  it("keeps a hard edge", () => {
+    const before = denoise(step, 0, 0);
+    const both = denoise(step, 100, 100);
+    const col = denoise(step, 0, 100);
+    const row = (H / 2) * W;
+    const contrast = (px: Float32Array) => lumaAt(px, row + W / 2) - lumaAt(px, row + W / 2 - 1);
+    expect(contrast(both)).toBeGreaterThan(contrast(before) * 0.9);
+    for (let i = 0; i < W * H; i++) expect(lumaAt(col, i)).toBeCloseTo(lumaAt(before, i), 6);
+  });
+
+  it("doesn't leak colour across an edge", () => {
+    // Saturated red on the left, a lighter grey on the right.
+    const edge = image(W, H, (x) => (x < W / 2 ? [200, 30, 30] : [128, 128, 128]));
+    const out = denoise(edge, 100, 100);
+    const i = (H / 2) * W + W / 2; // first grey pixel
+    // Less than 5% of the red side's red-minus-green reaches the grey side.
+    expect(Math.abs(out[i * 3]! - out[i * 3 + 1]!)).toBeLessThan(0.05 * (170 / 255));
+  });
+
+  it("masks see the original pixels", () => {
+    const luminance = maskSchema.parse({ id: "m", shape: { type: "luminance", low: 50, high: 100, feather: 5 }, adjustments: { exposure: -1 } });
+    const recipe = { ...applyPartial(defaultRecipe(), { luminanceNoise: 100, colorNoise: 100 }), masks: [luminance] };
+    const u = uniformsFor(recipe);
+    const d = denoiseImageData(noisy, W, u.denoise);
+    const out = new Uint8ClampedArray(noisy);
+    processImageData(out, recipe, W);
+    for (const i of [0, 37, 300, 777, W * H - 1]) {
+      const x = ((i % W) + 0.5) / W;
+      const y = (Math.floor(i / W) + 0.5) / H;
+      const original = [noisy[i * 4]! / 255, noisy[i * 4 + 1]! / 255, noisy[i * 4 + 2]! / 255] as const;
+      const weights = maskWeights(u, x, y, original, 1);
+      const expected = processPixel(d[i * 3]!, d[i * 3 + 1]!, d[i * 3 + 2]!, u, 0, 0, weights);
+      expected.forEach((v, k) => expect(out[i * 4 + k]).toBe(Math.round(v * 255)));
+    }
   });
 });
 
@@ -253,6 +362,21 @@ describe("develop actions", () => {
     await rt.dispatch("library.selection.set", { ids: ["DSC_0001.jpg", "DSC_0004.jpg", "DSC_0005.jpg"], activeId: "DSC_0001.jpg" });
     await rt.dispatch("develop.settings.sync", { groups: ["wb", "crop"] });
     expect(editOf(rt, "DSC_0005.jpg")).toMatchObject({ temperature: 40, crop: { width: 0.5 } });
+  });
+
+  it("noise reduction: adjust clamps, copy/paste includes it, reset detail resets only it", async () => {
+    const rt = await createTestRuntime();
+    await rt.dispatch("develop.adjust", { setting: "luminanceNoise", value: 140 });
+    await rt.dispatch("develop.adjust", { setting: "colorNoise", value: -5 });
+    expect(editOf(rt)).toMatchObject({ luminanceNoise: 100, colorNoise: 0 });
+    await rt.dispatch("develop.adjust", { setting: "colorNoise", value: 40 });
+    await rt.dispatch("develop.adjust", { setting: "exposure", value: 0.5 });
+    await rt.dispatch("develop.settings.copy");
+    await rt.dispatch("library.selection.set", { ids: ["DSC_0003.jpg"] });
+    await rt.dispatch("develop.settings.paste");
+    expect(editOf(rt, "DSC_0003.jpg")).toMatchObject({ luminanceNoise: 100, colorNoise: 40 });
+    await rt.dispatch("develop.reset", { groups: ["detail"] });
+    expect(editOf(rt, "DSC_0003.jpg")).toMatchObject({ luminanceNoise: 0, colorNoise: 0, exposure: 0.5 });
   });
 
   it("crop aspect and straighten stay inside the photo", async () => {
