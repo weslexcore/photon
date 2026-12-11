@@ -478,4 +478,95 @@ test.describe("develop with real files", () => {
     const r = await page.evaluate(() => window.photo!.dispatch("develop.settings.get", { photoId: "IMG_0002.jpg" }));
     expect(r).toMatchObject({ ok: true, value: { settings: { temperature: 33 } } });
   });
+
+  test("Detail: noise sliders edit live, undo, persist and export", async ({ page }) => {
+    await openShoot(page);
+    await page.getByRole("list", { name: "Photos" }).getByRole("button", { name: "IMG_0002.jpg", exact: true }).click();
+    await page.keyboard.press("d");
+    const panel = page.getByRole("complementary", { name: "Develop controls" });
+    await expect(panel).toBeVisible();
+    const luminance = panel.getByRole("slider", { name: "Luminance" });
+    const color = panel.getByRole("slider", { name: "Color" });
+    for (const s of [luminance, color]) {
+      await expect(s).toHaveValue("0");
+      await expect(s).toHaveAttribute("min", "0");
+      await expect(s).toHaveAttribute("max", "100");
+    }
+
+    // Luminance re-renders the canvas live: the JPEG's pixel-to-pixel texture smooths out.
+    const before = await settledRoughness(canvas(page));
+    await luminance.focus();
+    for (let i = 0; i < 10; i++) await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("End"); // all one gesture
+    await expect(luminance).toHaveValue("100");
+    await expect(status(page)).toContainText("Last change: Luminance");
+    await expect.poll(() => settledRoughness(canvas(page))).toBeLessThan(before);
+
+    // The whole gesture is one undo step; redo brings it back.
+    await luminance.blur();
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(luminance).toHaveValue("0");
+    await expect.poll(async () => Math.abs((await settledRoughness(canvas(page))) - before)).toBeLessThan(0.01);
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    await expect(luminance).toHaveValue("100");
+
+    await color.focus();
+    for (let i = 0; i < 40; i++) await page.keyboard.press("ArrowRight");
+    await expect(color).toHaveValue("40");
+    await color.blur();
+
+    // Saved in the sidecar, restored after reload (the URL reopens the photo in Develop).
+    await page.evaluate(() => window.photo!.flushMetadata());
+    const sidecar = await readShootFile(page, "IMG_0002.xmp");
+    expect(sidecar).toContain("&quot;luminanceNoise&quot;:100");
+    expect(sidecar).toContain("&quot;colorNoise&quot;:40");
+    await page.reload();
+    await expect(panel.getByRole("slider", { name: "Luminance" })).toHaveValue("100");
+    await expect(panel.getByRole("slider", { name: "Color" })).toHaveValue("40");
+    const r = await page.evaluate(() => window.photo!.dispatch("develop.settings.get", { photoId: "IMG_0002.jpg" }));
+    expect(r).toMatchObject({ ok: true, value: { settings: { luminanceNoise: 100, colorNoise: 40 } } });
+
+    // The Detail section's Reset clears only its own sliders.
+    await page.evaluate(() => window.photo!.dispatch("develop.adjust", { setting: "exposure", value: 0.5 }));
+    const detail = panel.locator("section").filter({ has: page.getByRole("button", { name: "Detail", exact: true }) });
+    await detail.getByRole("button", { name: "Reset" }).click();
+    await expect(luminance).toHaveValue("0");
+    await expect(color).toHaveValue("0");
+    await expect(page.getByRole("slider", { name: "Exposure" })).toHaveValue("0.5");
+
+    // Export at full resolution applies the noise reduction: different bytes than the same photo at 0.
+    await page.evaluate(() => window.photo!.dispatch("develop.export"));
+    await expect(page.getByText("Exported 1 photo to the _Exports folder.")).toBeVisible();
+    await page.evaluate(() => window.photo!.dispatch("develop.adjust", { setting: "luminanceNoise", value: 100 }));
+    await page.evaluate(() => window.photo!.dispatch("develop.adjust", { setting: "colorNoise", value: 100 }));
+    await page.evaluate(() => window.photo!.dispatch("develop.export"));
+    expect(await measureExport(page, "_Exports/IMG_0002-2.jpg")).toMatchObject({ width: 1200, height: 800 });
+    const [plain, denoised] = await Promise.all([readShootFile(page, "_Exports/IMG_0002.jpg"), readShootFile(page, "_Exports/IMG_0002-2.jpg")]);
+    expect(plain).not.toBeNull();
+    expect(denoised).not.toBeNull();
+    expect(denoised).not.toEqual(plain);
+  });
 });
+
+/** Mean absolute difference (0–255) between horizontally adjacent pixels of a rendered canvas: its fine texture. */
+async function roughness(c: Locator): Promise<number> {
+  return c.evaluate((el: HTMLCanvasElement) => {
+    const ctx = new OffscreenCanvas(el.width, el.height).getContext("2d")!;
+    ctx.drawImage(el, 0, 0);
+    const d = ctx.getImageData(0, 0, el.width, el.height).data;
+    let sum = 0;
+    for (let i = 4; i < d.length; i += 4) for (let k = 0; k < 3; k++) sum += Math.abs(d[i + k]! - d[i + k - 4]!);
+    return sum / (d.length / 4) / 3;
+  });
+}
+
+async function settledRoughness(c: Locator): Promise<number> {
+  let last = -1;
+  for (let i = 0; i < 20; i++) {
+    const v = await roughness(c);
+    if (Math.abs(v - last) < 0.001) return v;
+    last = v;
+    await c.page().waitForTimeout(50);
+  }
+  return last;
+}
