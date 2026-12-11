@@ -364,7 +364,7 @@ describe("develop actions", () => {
     expect(editOf(rt, "DSC_0005.jpg")).toMatchObject({ temperature: 40, crop: { width: 0.5 } });
   });
 
-  it("noise reduction: adjust clamps, copy/paste includes it, reset detail resets only it", async () => {
+  it("noise reduction: adjust clamps, copy/paste and sync include it, reset detail resets only it", async () => {
     const rt = await createTestRuntime();
     await rt.dispatch("develop.adjust", { setting: "luminanceNoise", value: 140 });
     await rt.dispatch("develop.adjust", { setting: "colorNoise", value: -5 });
@@ -375,6 +375,10 @@ describe("develop actions", () => {
     await rt.dispatch("library.selection.set", { ids: ["DSC_0003.jpg"] });
     await rt.dispatch("develop.settings.paste");
     expect(editOf(rt, "DSC_0003.jpg")).toMatchObject({ luminanceNoise: 100, colorNoise: 40 });
+    await rt.dispatch("library.selection.set", { ids: ["DSC_0001.jpg", "DSC_0004.jpg"], activeId: "DSC_0001.jpg" });
+    await rt.dispatch("develop.settings.sync");
+    expect(editOf(rt, "DSC_0004.jpg")).toMatchObject({ luminanceNoise: 100, colorNoise: 40 });
+    await rt.dispatch("library.selection.set", { ids: ["DSC_0003.jpg"] });
     await rt.dispatch("develop.reset", { groups: ["detail"] });
     expect(editOf(rt, "DSC_0003.jpg")).toMatchObject({ luminanceNoise: 0, colorNoise: 0, exposure: 0.5 });
   });
