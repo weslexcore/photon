@@ -45,6 +45,8 @@ yarn manifest         # regenerate generated/actions.json and generated/SKILL.md
 | `T T` | Toggle light/dark theme (a chord) |
 | `⌘A` | Select all |
 
+**Noise reduction.** The Develop panel's **Detail** section has **Luminance** and **Color** noise reduction (0–100, off by default): an edge-preserving filter, live on the GPU, for every photo. Judge it at 100% zoom; the fitted preview is scaled down and hides some noise, while the export runs at full resolution.
+
 ## Masks
 
 Local adjustments, as in Lightroom's Masking: a mask is an area of the photo with its own Basic sliders (white balance, tone, presence), tone curve and HSL, added to the photo's settings inside it. The **Masks** section of the Develop panel lists a photo's masks (up to 8); pick a shape from **Add mask…**, or right-click the photo → Develop → Add Mask.

@@ -131,6 +131,20 @@ export function DevelopPanel({ photo, histogram }: { photo: PhotoRecord; histogr
       </Section>
 
       <Section
+        title="Detail"
+        action={
+          <button type="button" className={styles.reset} onClick={() => void dispatch("develop.reset", { groups: ["detail"] })}>
+            Reset
+          </button>
+        }
+      >
+        <div className={styles.groupLabel}>Noise Reduction</div>
+        {slider("luminanceNoise")}
+        {slider("colorNoise")}
+        <p className={styles.hint}>The fitted preview is scaled down and hides some noise; judge at 100% zoom, which matches the export.</p>
+      </Section>
+
+      <Section
         title="Effects"
         action={
           <button type="button" className={styles.reset} onClick={() => void dispatch("develop.reset", { groups: ["effects"] })}>

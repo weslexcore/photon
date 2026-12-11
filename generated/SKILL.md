@@ -44,7 +44,7 @@ A browser-based photo culling and editing app, in the spirit of Lightroom. Users
 
 **Views.** `grid` shows thumbnails for fast scanning, `loupe` shows the active photo large for close review, and `develop` shows the active photo with editing controls.
 
-**Edit recipes.** Non-destructive develop settings stored per photo as JSON: white balance (temperature, tint), exposure, contrast, highlights, shadows, whites, blacks, vibrance, saturation, a post-crop vignette, a tone curve, HSL per colour band, and crop/straighten, plus an optional profile. Rendered on the GPU; saved with the ratings and in the XMP sidecar. Exports apply them at full resolution. A photo with default settings is unedited.
+**Edit recipes.** Non-destructive develop settings stored per photo as JSON: white balance (temperature, tint), exposure, contrast, highlights, shadows, whites, blacks, vibrance, saturation, luminance and colour noise reduction, a post-crop vignette, a tone curve, HSL per colour band, and crop/straighten, plus an optional profile. Rendered on the GPU; saved with the ratings and in the XMP sidecar. Exports apply them at full resolution. A photo with default settings is unedited.
 
 **Profiles.** A profile is a film look applied under the sliders (as in Lightroom): colour or black and white, per-channel curves, split toning, fade and grain, with an amount (0–200%). Applying one keeps the sliders. There are built-in profiles (ids `builtin.…`) and the user's own (`user.…`), which can be created, edited, deleted, and exported to or imported from JSON files. A photo's edit holds a copy of its profile's look, so it renders the same where that profile isn't installed.
 
@@ -985,13 +985,13 @@ Examples:
 
 Command, undoable
 
-Set (value) or nudge (delta) one slider on the selected photos: temperature, tint, exposure (stops, -5 to 5), contrast, highlights, shadows, whites, blacks, vibrance, saturation or vignette (-100 to 100; negative vignette darkens the corners, positive lightens them). Use delta to change each photo relative to its current setting.
+Set (value) or nudge (delta) one slider on the selected photos: temperature, tint, exposure (stops, -5 to 5), contrast, highlights, shadows, whites, blacks, vibrance, saturation or vignette (-100 to 100; negative vignette darkens the corners, positive lightens them), or luminanceNoise or colorNoise (0 to 100; noise reduction of brightness and colour speckle). Use delta to change each photo relative to its current setting.
 
 *Available only when at least one photo is selected.*
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `setting` | `"temperature"` \| `"tint"` \| `"exposure"` \| `"contrast"` \| `"highlights"` \| `"shadows"` \| `"whites"` \| `"blacks"` \| `"vibrance"` \| `"saturation"` \| `"vignette"` | yes | Which slider. |
+| `setting` | `"temperature"` \| `"tint"` \| `"exposure"` \| `"contrast"` \| `"highlights"` \| `"shadows"` \| `"whites"` \| `"blacks"` \| `"vibrance"` \| `"saturation"` \| `"vignette"` \| `"luminanceNoise"` \| `"colorNoise"` | yes | Which slider. |
 | `value` | number | no | New value (clamped to the slider's range). |
 | `delta` | number | no | Amount to add to the current value. |
 | `photoIds` | string[] | no | Photos to change. Omit to use the current selection. |
@@ -1001,6 +1001,7 @@ Examples:
 - `{"setting":"exposure","delta":0.3}`: Brighten the selection by a third of a stop.
 - `{"setting":"temperature","value":25}`: Warm up the white balance.
 - `{"setting":"contrast","value":0}`: Reset contrast.
+- `{"setting":"luminanceNoise","value":40}`: Reduce brightness noise in a high-ISO photo.
 
 #### Auto Tone: `develop.auto`
 
@@ -1458,7 +1459,7 @@ Reset the selected photos' develop settings to unedited, or only the given group
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `groups` | `"profile"` \| `"wb"` \| `"basic"` \| `"presence"` \| `"effects"` \| `"toneCurve"` \| `"hsl"` \| `"crop"` \| `"masks"`[] | no | Only these groups (profile, wb, basic, presence, effects, toneCurve, hsl, crop, masks). Omit for all. |
+| `groups` | `"profile"` \| `"wb"` \| `"basic"` \| `"presence"` \| `"detail"` \| `"effects"` \| `"toneCurve"` \| `"hsl"` \| `"crop"` \| `"masks"`[] | no | Only these groups (profile, wb, basic, presence, detail, effects, toneCurve, hsl, crop, masks). Omit for all. |
 | `photoIds` | string[] | no | Photos to change. Omit to use the current selection. |
 
 Examples:
@@ -1494,7 +1495,7 @@ Copy the active photo's develop settings (by default everything except crop) to 
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `groups` | `"profile"` \| `"wb"` \| `"basic"` \| `"presence"` \| `"effects"` \| `"toneCurve"` \| `"hsl"` \| `"crop"` \| `"masks"`[] | no | Settings groups: profile, wb, basic, presence, effects, toneCurve, hsl, crop, masks. Defaults to everything except crop. |
+| `groups` | `"profile"` \| `"wb"` \| `"basic"` \| `"presence"` \| `"detail"` \| `"effects"` \| `"toneCurve"` \| `"hsl"` \| `"crop"` \| `"masks"`[] | no | Settings groups: profile, wb, basic, presence, detail, effects, toneCurve, hsl, crop, masks. Defaults to everything except crop. |
 
 Examples:
 
@@ -1543,7 +1544,7 @@ Copy the active photo's develop settings to every other selected photo (by defau
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
-| `groups` | `"profile"` \| `"wb"` \| `"basic"` \| `"presence"` \| `"effects"` \| `"toneCurve"` \| `"hsl"` \| `"crop"` \| `"masks"`[] | no | Settings groups: profile, wb, basic, presence, effects, toneCurve, hsl, crop, masks. Defaults to everything except crop. |
+| `groups` | `"profile"` \| `"wb"` \| `"basic"` \| `"presence"` \| `"detail"` \| `"effects"` \| `"toneCurve"` \| `"hsl"` \| `"crop"` \| `"masks"`[] | no | Settings groups: profile, wb, basic, presence, detail, effects, toneCurve, hsl, crop, masks. Defaults to everything except crop. |
 
 Examples:
 

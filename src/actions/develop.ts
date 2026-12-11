@@ -26,7 +26,7 @@ import type { AppState, PhotoRecord } from "../core/state/types";
 import { targetIds } from "./context";
 
 /** Groups copied/pasted/synced by default (crop is per photo, as in Lightroom). */
-const DEFAULT_SYNC_GROUPS: SettingsGroup[] = ["profile", "wb", "basic", "presence", "effects", "toneCurve", "hsl", "masks"];
+const DEFAULT_SYNC_GROUPS: SettingsGroup[] = ["profile", "wb", "basic", "presence", "detail", "effects", "toneCurve", "hsl", "masks"];
 
 export const photoIds = z
   .array(z.string())
@@ -76,7 +76,8 @@ export const adjust = defineAction({
   description:
     "Set (value) or nudge (delta) one slider on the selected photos: temperature, tint, exposure " +
     "(stops, -5 to 5), contrast, highlights, shadows, whites, blacks, vibrance, saturation or vignette (-100 to 100; " +
-    "negative vignette darkens the corners, positive lightens them). " +
+    "negative vignette darkens the corners, positive lightens them), or luminanceNoise or colorNoise (0 to 100; " +
+    "noise reduction of brightness and colour speckle). " +
     "Use delta to change each photo relative to its current setting.",
   category: "Develop",
   kind: "command",
@@ -94,6 +95,7 @@ export const adjust = defineAction({
     { params: { setting: "exposure", delta: 0.3 }, description: "Brighten the selection by a third of a stop." },
     { params: { setting: "temperature", value: 25 }, description: "Warm up the white balance." },
     { params: { setting: "contrast", value: 0 }, description: "Reset contrast." },
+    { params: { setting: "luminanceNoise", value: 40 }, description: "Reduce brightness noise in a high-ISO photo." },
   ],
   label: (p) => `${SLIDERS[p.setting as keyof typeof SLIDERS].label} ${fmt(p.setting as never, (p.value ?? p.delta)!)}`,
   coalesce: (p) => `develop.adjust:${p.setting}:${p.delta === undefined ? "set" : "delta"}:${p.photoIds?.join("|") ?? ""}`,
